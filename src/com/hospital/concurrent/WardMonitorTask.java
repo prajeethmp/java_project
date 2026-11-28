@@ -8,16 +8,24 @@ import java.util.List;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
+import java.util.function.Supplier;
 
 public class WardMonitorTask implements AutoCloseable {
 
     private final HospitalDao dao;
-    private final TriageQueueManager triage;
+    private final Supplier<TriageQueueManager> triageSupplier;
+    private final ActivityLog activityLog;
+    private final boolean printToConsole;
     private final ScheduledExecutorService scheduler;
 
-    public WardMonitorTask(HospitalDao dao, TriageQueueManager triage) {
+    private volatile String lastSummary = "Initializing monitor...";
+    private volatile String lastLoggedSummary = "";
+
+    public WardMonitorTask(HospitalDao dao, Supplier<TriageQueueManager> triageSupplier, ActivityLog activityLog, boolean printToConsole) {
         this.dao = dao;
-        this.triage = triage;
+        this.triageSupplier = triageSupplier;
+        this.activityLog = activityLog;
+        this.printToConsole = printToConsole;
         this.scheduler = Executors.newSingleThreadScheduledExecutor(runnable -> {
             Thread t = new Thread(runnable, "Vitals-Monitor");
             t.setDaemon(true);
@@ -26,10 +34,10 @@ public class WardMonitorTask implements AutoCloseable {
     }
 
     public void start(long intervalMs) {
-        scheduler.scheduleAtFixedRate(this::printSnapshot, 100, intervalMs, TimeUnit.MILLISECONDS);
+        scheduler.scheduleAtFixedRate(this::captureSnapshot, 150, intervalMs, TimeUnit.MILLISECONDS);
     }
 
-    private void printSnapshot() {
+    private void captureSnapshot() {
         try {
             int consulting = dao.countPatientsByStatus("IN_CONSULTATION");
             int treated = dao.countPatientsByStatus("TREATED");
@@ -48,13 +56,32 @@ public class WardMonitorTask implements AutoCloseable {
                         .append(w.totalBeds());
             }
 
-            synchronized (System.out) {
-                System.out.printf("  [Vitals-Monitor  ] Queue=%d | Consulting=%d | Treated=%d | Admitted=%d | Beds[%s]%n",
-                        triage.getQueueSize(), consulting, treated, admitted, wardSummary);
+            TriageQueueManager triage = triageSupplier.get();
+            int queueSize = triage == null ? 0 : triage.getQueueSize();
+            String summary = String.format("Queue=%d | Consulting=%d | Treated=%d | Admitted=%d | Beds[%s]",
+                    queueSize, consulting, treated, admitted, wardSummary);
+            lastSummary = summary;
+
+            if (!summary.equals(lastLoggedSummary)) {
+                lastLoggedSummary = summary;
+                if (activityLog != null) {
+                    activityLog.record("Vitals-Monitor", "MONITOR", summary);
+                }
+                if (printToConsole) {
+                    synchronized (System.out) {
+                        System.out.printf("  [Vitals-Monitor  ] %s%n", summary);
+                    }
+                }
             }
         } catch (SQLException ex) {
-            System.err.println("  [Vitals-Monitor  ] Query failed: " + ex.getMessage());
+            if (activityLog != null) {
+                activityLog.record("Vitals-Monitor", "SYSTEM", "Query failed: " + ex.getMessage());
+            }
         }
+    }
+
+    public String getLastSummary() {
+        return lastSummary;
     }
 
     @Override

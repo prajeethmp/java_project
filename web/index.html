@@ -1,0 +1,229 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>CarePulse — Hospital Management System</title>
+    <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+    <header class="topbar">
+        <div class="topbar-inner">
+            <div class="brand">
+                <div class="brand-icon" aria-hidden="true">
+                    <svg viewBox="0 0 24 24" width="20" height="20" fill="none">
+                        <rect x="9.5" y="4" width="5" height="16" rx="1.6" fill="currentColor"/>
+                        <rect x="4" y="9.5" width="16" height="5" rx="1.6" fill="currentColor"/>
+                    </svg>
+                </div>
+                <div>
+                    <div class="brand-title">CarePulse</div>
+                    <div class="brand-sub">Multithreaded Triage &amp; H2 JDBC Bed Control</div>
+                </div>
+            </div>
+
+            <div class="topbar-actions">
+                <div id="liveBadge" class="status-pill">
+                    <span class="status-dot"></span>
+                    <span id="liveBadgeText">3 Doctor Threads Active</span>
+                </div>
+                <button id="btnReset" class="btn btn-ghost" type="button">Reset Data</button>
+                <button id="btnDemo" class="btn btn-tinted" type="button">Run Concurrency Demo</button>
+                <button id="btnOpenRegister" class="btn btn-primary" type="button">+ Register Patient</button>
+            </div>
+        </div>
+    </header>
+
+    <div id="toast" class="toast hidden" role="status" aria-live="polite">
+        <span id="toastDot" class="toast-dot"></span>
+        <span id="toastMessage"></span>
+    </div>
+
+    <main class="container">
+        <section class="kpi-grid" aria-label="Hospital metrics">
+            <article class="card kpi-card">
+                <div class="kpi-label">Waiting Queue</div>
+                <div id="kpiQueue" class="kpi-value">0</div>
+                <div class="kpi-meta">PriorityBlockingQueue</div>
+            </article>
+            <article class="card kpi-card">
+                <div class="kpi-label">Active Consultations</div>
+                <div id="kpiConsulting" class="kpi-value">0</div>
+                <div class="kpi-meta">Doctor Thread Pool</div>
+            </article>
+            <article class="card kpi-card">
+                <div class="kpi-label">Treated Patients</div>
+                <div id="kpiTreated" class="kpi-value">0</div>
+                <div class="kpi-meta">Completed in H2 DB</div>
+            </article>
+            <article class="card kpi-card">
+                <div class="kpi-label">ICU Beds Free</div>
+                <div id="kpiIcu" class="kpi-value">2 / 2</div>
+                <div id="kpiGeneralMeta" class="kpi-meta">General: 5 / 5 free</div>
+            </article>
+        </section>
+
+        <section class="section-block">
+            <div class="section-header">
+                <div>
+                    <h2 class="section-title">Doctor Worker Threads</h2>
+                    <p class="section-subtitle">Fixed ExecutorService pool consuming highest-urgency patients first</p>
+                </div>
+                <div id="monitorPill" class="monitor-pill">Vitals Monitor Ready</div>
+            </div>
+            <div id="doctorGrid" class="doctor-grid"></div>
+        </section>
+
+        <section class="workspace-grid">
+            <div class="primary-col">
+                <div class="card panel">
+                    <div class="panel-header">
+                        <div>
+                            <h2 class="panel-title">Ward Bed Inventory</h2>
+                            <p class="panel-sub">Atomic conditional SQL updates inside ACID transactions</p>
+                        </div>
+                    </div>
+                    <div id="wardGrid" class="ward-grid"></div>
+                </div>
+
+                <div class="card panel">
+                    <div class="panel-header panel-header-wrap">
+                        <div>
+                            <h2 class="panel-title">Patient Registry</h2>
+                            <p class="panel-sub">Persisted via pooled JDBC PreparedStatements</p>
+                        </div>
+                        <div class="registry-controls">
+                            <div id="statusFilter" class="segmented" role="tablist">
+                                <button class="seg-btn active" data-filter="ALL" type="button">All</button>
+                                <button class="seg-btn" data-filter="WAITING" type="button">Waiting</button>
+                                <button class="seg-btn" data-filter="IN_CONSULTATION" type="button">Consulting</button>
+                                <button class="seg-btn" data-filter="TREATED" type="button">Treated</button>
+                                <button class="seg-btn" data-filter="ADMITTED" type="button">Admitted</button>
+                            </div>
+                            <input id="searchInput" class="search-input" type="search" placeholder="Search patient or symptom...">
+                        </div>
+                    </div>
+                    <div class="table-wrap">
+                        <table class="data-table">
+                            <thead>
+                                <tr>
+                                    <th>ID</th>
+                                    <th>Patient</th>
+                                    <th>Priority</th>
+                                    <th>Status</th>
+                                    <th>Assigned Doctor</th>
+                                    <th class="col-right">Action</th>
+                                </tr>
+                            </thead>
+                            <tbody id="patientsBody"></tbody>
+                        </table>
+                    </div>
+                </div>
+            </div>
+
+            <aside class="side-col">
+                <div class="card panel">
+                    <div class="panel-header">
+                        <div>
+                            <h2 class="panel-title">Priority Triage Queue</h2>
+                            <p class="panel-sub">CRITICAL preempts URGENT and NORMAL</p>
+                        </div>
+                        <span id="queueCountPill" class="count-pill">0</span>
+                    </div>
+                    <div id="queueList" class="queue-list"></div>
+                </div>
+
+                <div class="card panel">
+                    <div class="panel-header panel-header-wrap">
+                        <div>
+                            <h2 class="panel-title">Live Thread Activity</h2>
+                            <p class="panel-sub">Real-time concurrency &amp; transaction trace</p>
+                        </div>
+                        <div id="logFilter" class="segmented segmented-sm">
+                            <button class="seg-btn active" data-cat="ALL" type="button">All</button>
+                            <button class="seg-btn" data-cat="DOCTOR" type="button">Doctors</button>
+                            <button class="seg-btn" data-cat="ADMISSION" type="button">Beds</button>
+                        </div>
+                    </div>
+                    <div id="activityFeed" class="activity-feed"></div>
+                </div>
+
+                <div class="card panel">
+                    <div class="panel-header">
+                        <div>
+                            <h2 class="panel-title">Committed Admissions</h2>
+                            <p class="panel-sub">Verified rows in admissions table</p>
+                        </div>
+                        <span id="admissionCountPill" class="count-pill">0</span>
+                    </div>
+                    <div id="admissionsList" class="admissions-list"></div>
+                </div>
+            </aside>
+        </section>
+    </main>
+
+    <div id="registerModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="registerTitle">
+        <div class="modal-sheet">
+            <div class="modal-header">
+                <h3 id="registerTitle" class="modal-title">Register &amp; Queue Patient</h3>
+                <button class="icon-close" data-close="registerModal" type="button" aria-label="Close">&times;</button>
+            </div>
+            <form id="registerForm" class="modal-body">
+                <label class="field">
+                    <span class="field-label">Patient Name</span>
+                    <input id="regName" class="input" type="text" placeholder="e.g. Aarav Sharma" required maxlength="80">
+                </label>
+
+                <label class="field">
+                    <span class="field-label">Symptoms</span>
+                    <input id="regSymptoms" class="input" type="text" placeholder="e.g. Acute chest pain" required maxlength="180">
+                </label>
+
+                <div class="quick-chips">
+                    <button class="chip" type="button" data-symptom="Chest pain" data-priority="CRITICAL">Chest pain (Critical)</button>
+                    <button class="chip" type="button" data-symptom="High fever" data-priority="URGENT">High fever (Urgent)</button>
+                    <button class="chip" type="button" data-symptom="Routine checkup" data-priority="NORMAL">Routine checkup</button>
+                </div>
+
+                <div class="field">
+                    <span class="field-label">Triage Priority</span>
+                    <div id="priorityPicker" class="segmented segmented-full">
+                        <button class="seg-btn" data-priority="CRITICAL" type="button">Critical</button>
+                        <button class="seg-btn" data-priority="URGENT" type="button">Urgent</button>
+                        <button class="seg-btn active" data-priority="NORMAL" type="button">Normal</button>
+                    </div>
+                </div>
+
+                <div class="modal-footer">
+                    <button class="btn btn-ghost" data-close="registerModal" type="button">Cancel</button>
+                    <button id="btnSubmitRegister" class="btn btn-primary" type="submit">Queue Patient</button>
+                </div>
+            </form>
+        </div>
+    </div>
+
+    <div id="admitModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="admitTitle">
+        <div class="modal-sheet">
+            <div class="modal-header">
+                <h3 id="admitTitle" class="modal-title">Admit Patient to Ward</h3>
+                <button class="icon-close" data-close="admitModal" type="button" aria-label="Close">&times;</button>
+            </div>
+            <form id="admitForm" class="modal-body">
+                <div id="admitPatientSummary" class="admit-summary"></div>
+
+                <div class="field">
+                    <span class="field-label">Select Target Ward</span>
+                    <div id="wardChoiceGrid" class="ward-choice-grid"></div>
+                </div>
+
+                <div class="modal-footer">
+                    <button class="btn btn-ghost" data-close="admitModal" type="button">Cancel</button>
+                    <button id="btnCommitAdmit" class="btn btn-primary" type="submit">Commit Admission</button>
+                </div>
+            </form>
+        </div>
+    </div>
+
+    <script src="/app.js"></script>
+</body>
+</html>

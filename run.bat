@@ -1,5 +1,6 @@
 @echo off
 setlocal
+cd /d "%~dp0"
 
 set "JAVAC_CMD=javac"
 set "JAVA_CMD=java"
@@ -23,6 +24,7 @@ echo Compiling Hospital Management System...
     src\com\hospital\db\*.java ^
     src\com\hospital\dao\*.java ^
     src\com\hospital\concurrent\*.java ^
+    src\com\hospital\web\*.java ^
     src\com\hospital\HospitalApp.java
 
 if errorlevel 1 (

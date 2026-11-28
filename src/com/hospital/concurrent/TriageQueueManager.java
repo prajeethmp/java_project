@@ -1,11 +1,16 @@
 package com.hospital.concurrent;
 
 import com.hospital.dao.HospitalDao;
+import com.hospital.model.Doctor;
 import com.hospital.model.Priority;
 
 import java.sql.SQLException;
+import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.PriorityBlockingQueue;
@@ -14,6 +19,26 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 
 public class TriageQueueManager implements AutoCloseable {
+
+    public record QueuedTicketView(
+            int patientId,
+            String patientName,
+            String symptoms,
+            Priority priority,
+            long sequence
+    ) {
+    }
+
+    public record DoctorThreadState(
+            String threadName,
+            String doctorName,
+            String specialty,
+            boolean busy,
+            String currentPatient,
+            Priority currentPriority,
+            int patientsHandled
+    ) {
+    }
 
     private record TriageTicket(
             int patientId,
@@ -32,19 +57,28 @@ public class TriageQueueManager implements AutoCloseable {
     }
 
     private final HospitalDao dao;
-    private final List<String> doctorNames;
+    private final List<Doctor> doctors;
+    private final int consultationDelayMs;
+    private final ActivityLog activityLog;
+
     private final PriorityBlockingQueue<TriageTicket> queue = new PriorityBlockingQueue<>();
     private final AtomicLong arrivalSequence = new AtomicLong(0);
     private final AtomicInteger treatedCount = new AtomicInteger(0);
-    private final int consultationDelayMs;
+    private final Map<String, DoctorThreadState> workerStates = new ConcurrentHashMap<>();
 
     private ExecutorService doctorPool;
     private volatile boolean running = false;
 
-    public TriageQueueManager(HospitalDao dao, List<String> doctorNames, int consultationDelayMs) {
+    public TriageQueueManager(HospitalDao dao, List<Doctor> doctors, int consultationDelayMs, ActivityLog activityLog) {
         this.dao = dao;
-        this.doctorNames = doctorNames;
+        this.doctors = doctors;
         this.consultationDelayMs = consultationDelayMs;
+        this.activityLog = activityLog;
+        for (int i = 0; i < doctors.size(); i++) {
+            Doctor doc = doctors.get(i);
+            String label = "Doctor-" + (i + 1);
+            workerStates.put(label, new DoctorThreadState(label, doc.name(), doc.specialty(), false, null, null, 0));
+        }
     }
 
     public synchronized void startDoctors() {
@@ -52,16 +86,16 @@ public class TriageQueueManager implements AutoCloseable {
             return;
         }
         running = true;
-        doctorPool = Executors.newFixedThreadPool(doctorNames.size(), runnable -> {
+        doctorPool = Executors.newFixedThreadPool(doctors.size(), runnable -> {
             Thread t = new Thread(runnable);
             t.setDaemon(true);
             return t;
         });
 
-        for (int i = 0; i < doctorNames.size(); i++) {
-            final String doctorName = doctorNames.get(i);
-            final int workerIndex = i + 1;
-            doctorPool.submit(() -> runDoctorLoop("Doctor-" + workerIndex, doctorName));
+        for (int i = 0; i < doctors.size(); i++) {
+            final Doctor doctor = doctors.get(i);
+            final String label = "Doctor-" + (i + 1);
+            doctorPool.submit(() -> runDoctorLoop(label, doctor));
         }
     }
 
@@ -72,17 +106,20 @@ public class TriageQueueManager implements AutoCloseable {
         CompletableFuture<Void> future = new CompletableFuture<>();
         TriageTicket ticket = new TriageTicket(patientId, name, symptoms, priority, seq, future);
         queue.put(ticket);
-        log("Reception", String.format("Queued #%d %-16s [%-8s] (seq=%d, queueSize=%d)",
-                patientId, name, priority, seq, queue.size()));
+
+        String source = Thread.currentThread().getName();
+        String msg = String.format("Queued #%d %s [%s] (seq=%d, queue=%d)",
+                patientId, name, priority, seq, queue.size());
+        log(source, "TRIAGE", msg);
         return future;
     }
 
-    private void runDoctorLoop(String threadLabel, String doctorName) {
+    private void runDoctorLoop(String threadLabel, Doctor doctor) {
         Thread.currentThread().setName(threadLabel);
         while (running && !Thread.currentThread().isInterrupted()) {
             try {
                 TriageTicket ticket = queue.take();
-                treatPatient(threadLabel, doctorName, ticket);
+                treatPatient(threadLabel, doctor, ticket);
             } catch (InterruptedException ex) {
                 Thread.currentThread().interrupt();
                 break;
@@ -90,28 +127,72 @@ public class TriageQueueManager implements AutoCloseable {
         }
     }
 
-    private void treatPatient(String threadLabel, String doctorName, TriageTicket ticket) {
+    private void treatPatient(String threadLabel, Doctor doctor, TriageTicket ticket) {
         try {
-            dao.updatePatientStatus(ticket.patientId(), "IN_CONSULTATION", doctorName);
-            log(threadLabel, String.format("%s treating #%d %-16s [%-8s | %s]",
-                    doctorName, ticket.patientId(), ticket.patientName(), ticket.priority(), ticket.symptoms()));
+            DoctorThreadState prev = workerStates.get(threadLabel);
+            int handled = prev == null ? 0 : prev.patientsHandled();
+            workerStates.put(threadLabel, new DoctorThreadState(
+                    threadLabel,
+                    doctor.name(),
+                    doctor.specialty(),
+                    true,
+                    "#" + ticket.patientId() + " " + ticket.patientName(),
+                    ticket.priority(),
+                    handled
+            ));
+
+            dao.updatePatientStatus(ticket.patientId(), "IN_CONSULTATION", doctor.name());
+            log(threadLabel, "DOCTOR", String.format("%s treating #%d %s [%s | %s]",
+                    doctor.name(), ticket.patientId(), ticket.patientName(), ticket.priority(), ticket.symptoms()));
 
             if (consultationDelayMs > 0) {
                 Thread.sleep(consultationDelayMs);
             }
 
-            dao.updatePatientStatus(ticket.patientId(), "TREATED", doctorName);
+            dao.updatePatientStatus(ticket.patientId(), "TREATED", doctor.name());
             int total = treatedCount.incrementAndGet();
-            log(threadLabel, String.format("Completed #%d %-16s (totalTreated=%d)",
-                    ticket.patientId(), ticket.patientName(), total));
+            workerStates.put(threadLabel, new DoctorThreadState(
+                    threadLabel,
+                    doctor.name(),
+                    doctor.specialty(),
+                    false,
+                    null,
+                    null,
+                    handled + 1
+            ));
+
+            log(threadLabel, "DOCTOR", String.format("%s completed #%d %s (totalTreated=%d)",
+                    doctor.name(), ticket.patientId(), ticket.patientName(), total));
             ticket.completion().complete(null);
         } catch (InterruptedException ex) {
             Thread.currentThread().interrupt();
+            resetWorkerIdle(threadLabel, doctor);
             ticket.completion().completeExceptionally(ex);
         } catch (SQLException ex) {
-            log(threadLabel, "DB error treating #" + ticket.patientId() + ": " + ex.getMessage());
+            resetWorkerIdle(threadLabel, doctor);
+            log(threadLabel, "SYSTEM", "DB error treating #" + ticket.patientId() + ": " + ex.getMessage());
             ticket.completion().completeExceptionally(ex);
         }
+    }
+
+    private void resetWorkerIdle(String threadLabel, Doctor doctor) {
+        DoctorThreadState prev = workerStates.get(threadLabel);
+        int handled = prev == null ? 0 : prev.patientsHandled();
+        workerStates.put(threadLabel, new DoctorThreadState(
+                threadLabel, doctor.name(), doctor.specialty(), false, null, null, handled));
+    }
+
+    public List<QueuedTicketView> getQueuedSnapshot() {
+        return queue.stream()
+                .sorted()
+                .map(t -> new QueuedTicketView(t.patientId(), t.patientName(), t.symptoms(), t.priority(), t.sequence()))
+                .toList();
+    }
+
+    public List<DoctorThreadState> getDoctorStates() {
+        List<DoctorThreadState> list = new ArrayList<>(workerStates.values());
+        list.sort(Comparator.comparing(DoctorThreadState::threadName));
+        return list;
     }
 
     public int getQueueSize() {
@@ -122,8 +203,13 @@ public class TriageQueueManager implements AutoCloseable {
         return treatedCount.get();
     }
 
-    private static synchronized void log(String source, String message) {
-        System.out.printf("  [%-16s] %s%n", source, message);
+    private void log(String source, String category, String message) {
+        if (activityLog != null) {
+            activityLog.record(source, category, message);
+        }
+        synchronized (System.out) {
+            System.out.printf("  [%-16s] %s%n", source, message);
+        }
     }
 
     @Override

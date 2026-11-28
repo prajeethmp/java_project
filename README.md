@@ -1,48 +1,45 @@
-# Multithreaded Hospital Management System (Java 17 + JDBC)
+# CarePulse — Multithreaded Hospital Management System (Java 17 + H2 JDBC)
 
-A clean, modular Java project demonstrating **real-world multithreading concepts** paired with **production-style JDBC database integration**.
+A clean Java project demonstrating **multithreading concepts**, **H2 JDBC connection pooling & ACID transactions**, and an **Apple-inspired web dashboard** served directly from Java's built-in HTTP server.
 
 ## Architecture
 
 ```
 com.hospital
-├── HospitalApp.java                  # CLI menu + --demo concurrency runner
+├── HospitalApp.java                  # Launches Web UI by default (--demo / --cli supported)
 ├── model/
 │   ├── Priority.java                 # CRITICAL(1), URGENT(2), NORMAL(3)
-│   ├── Patient.java                  # Patient domain record
-│   └── Ward.java                     # Ward bed inventory record
+│   ├── Patient.java                  # Patient record
+│   ├── Doctor.java                   # Doctor record
+│   ├── Ward.java                     # Ward bed capacity record
+│   └── AdmissionOutcome.java         # COMMITTED / WARD_FULL / ALREADY_ADMITTED
 ├── db/
 │   └── DatabaseManager.java          # H2 JdbcConnectionPool (DataSource) + schema/seed
 ├── dao/
 │   └── HospitalDao.java              # Parameterized PreparedStatements + ACID transactions
-└── concurrent/
-    ├── TriageQueueManager.java       # PriorityBlockingQueue + Fixed Doctor Thread Pool
-    └── WardMonitorTask.java          # ScheduledExecutorService daemon monitor
+├── concurrent/
+│   ├── ActivityLog.java              # Thread-safe event buffer for live UI trace
+│   ├── TriageQueueManager.java       # PriorityBlockingQueue + Fixed Doctor Thread Pool
+│   └── WardMonitorTask.java          # ScheduledExecutorService background monitor
+└── web/
+    ├── JsonUtil.java                 # Zero-dependency JSON serializer/parser
+    └── HospitalWebServer.java        # Embedded HttpServer serving web/ + REST API
 ```
-
-## Concurrency & Database Highlights
-
-1. **Producer–Consumer Priority Triage (`PriorityBlockingQueue` + `ExecutorService`)**
-   - Multiple reception threads register patients and push tickets into `PriorityBlockingQueue`.
-   - `CRITICAL` patients preempt `URGENT` and `NORMAL` patients, with FIFO tie-breaking via `AtomicLong`.
-   - A pool of 3 doctor worker threads pulls tickets concurrently and updates consultation state in the DB.
-2. **Thread-Safe Connection Pooling (`JdbcConnectionPool` / `javax.sql.DataSource`)**
-   - Worker threads never share a single static `Connection`. Each DB operation borrows a thread-safe pooled connection via `try-with-resources`.
-3. **Race-Free Bed Allocation (ACID Transactions + Conditional SQL Update)**
-   - `HospitalDao.admitPatientToWard(...)` runs inside `setAutoCommit(false)` with an atomic conditional update:
-     `UPDATE wards SET available_beds = available_beds - 1 WHERE name = ? AND available_beds > 0`.
-   - Even when 5 threads hit the last 2 ICU beds at the same instant, exactly 2 commit and 3 roll back cleanly (`available_beds` never drops below `0`).
-4. **Live Background Monitoring (`ScheduledExecutorService`)**
-   - A daemon thread periodically queries live DB status counts and bed occupancy while worker threads are active.
 
 ## How to Run
 
-### Run the automated multithreading + database demo:
+### Launch the Apple-inspired Web Dashboard (default):
+```bat
+run.bat
+```
+Opens `http://127.0.0.1:8080` in your browser automatically.
+
+### Run the Console Concurrency Simulation:
 ```bat
 run.bat --demo
 ```
 
-### Run interactive CLI mode:
+### Run the Interactive Console Menu:
 ```bat
-run.bat
+run.bat --cli
 ```

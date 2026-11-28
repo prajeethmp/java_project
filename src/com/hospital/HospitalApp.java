@@ -274,47 +274,52 @@ public class HospitalApp {
                     .limit(5)
                     .toList();
 
-            ExecutorService admissionPool = Executors.newFixedThreadPool(icuCandidates.size());
-            CountDownLatch startGun = new CountDownLatch(1);
-            CountDownLatch admissionsDone = new CountDownLatch(icuCandidates.size());
             AtomicInteger succeeded = new AtomicInteger(0);
             AtomicInteger rolledBack = new AtomicInteger(0);
 
-            for (int i = 0; i < icuCandidates.size(); i++) {
-                final Patient candidate = icuCandidates.get(i);
-                final int threadNum = i + 1;
-                admissionPool.submit(() -> {
-                    String threadName = "Admit-Thread-" + threadNum;
-                    Thread.currentThread().setName(threadName);
-                    try {
-                        startGun.await();
-                        AdmissionOutcome outcome = dao.admitPatientToWard(candidate.id(), "ICU", threadName);
-                        if (outcome == AdmissionOutcome.COMMITTED) {
-                            succeeded.incrementAndGet();
-                            String msg = String.format("COMMITTED ICU bed for #%d %s", candidate.id(), candidate.name());
-                            if (activityLog != null) {
-                                activityLog.record(threadName, "ADMISSION", msg);
-                            }
-                            System.out.printf("  [%-16s] %s%n", threadName, msg);
-                        } else {
-                            rolledBack.incrementAndGet();
-                            String msg = String.format("ROLLED BACK ICU request for #%d %s (ICU FULL)", candidate.id(), candidate.name());
-                            if (activityLog != null) {
-                                activityLog.record(threadName, "ADMISSION", msg);
-                            }
-                            System.out.printf("  [%-16s] %s%n", threadName, msg);
-                        }
-                    } catch (Exception ex) {
-                        System.err.printf("  [%-16s] Error: %s%n", threadName, ex.getMessage());
-                    } finally {
-                        admissionsDone.countDown();
-                    }
-                });
-            }
+            if (!icuCandidates.isEmpty()) {
+                ExecutorService admissionPool = Executors.newFixedThreadPool(icuCandidates.size());
+                CountDownLatch startGun = new CountDownLatch(1);
+                CountDownLatch admissionsDone = new CountDownLatch(icuCandidates.size());
 
-            startGun.countDown();
-            admissionsDone.await(5, TimeUnit.SECONDS);
-            admissionPool.shutdown();
+                for (int i = 0; i < icuCandidates.size(); i++) {
+                    final Patient candidate = icuCandidates.get(i);
+                    final int threadNum = i + 1;
+                    admissionPool.submit(() -> {
+                        String threadName = "Admit-Thread-" + threadNum;
+                        Thread.currentThread().setName(threadName);
+                        try {
+                            startGun.await();
+                            AdmissionOutcome outcome = dao.admitPatientToWard(candidate.id(), "ICU", threadName);
+                            if (outcome == AdmissionOutcome.COMMITTED) {
+                                succeeded.incrementAndGet();
+                                String msg = String.format("COMMITTED ICU bed for #%d %s", candidate.id(), candidate.name());
+                                if (activityLog != null) {
+                                    activityLog.record(threadName, "ADMISSION", msg);
+                                }
+                                System.out.printf("  [%-16s] %s%n", threadName, msg);
+                            } else {
+                                rolledBack.incrementAndGet();
+                                String msg = String.format("ROLLED BACK ICU request for #%d %s (ICU FULL)", candidate.id(), candidate.name());
+                                if (activityLog != null) {
+                                    activityLog.record(threadName, "ADMISSION", msg);
+                                }
+                                System.out.printf("  [%-16s] %s%n", threadName, msg);
+                            }
+                        } catch (Exception ex) {
+                            System.err.printf("  [%-16s] Error: %s%n", threadName, ex.getMessage());
+                        } finally {
+                            admissionsDone.countDown();
+                        }
+                    });
+                }
+
+                startGun.countDown();
+                admissionsDone.await(5, TimeUnit.SECONDS);
+                admissionPool.shutdown();
+            } else {
+                System.out.println("  (No eligible patients to admit)");
+            }
 
             String summary = String.format("Treated=%d | ICU Admissions Committed=%d | Rolled Back=%d",
                     simTriage.getTreatedCount(), succeeded.get(), rolledBack.get());

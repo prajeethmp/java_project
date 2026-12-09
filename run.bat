@@ -16,7 +16,8 @@ if errorlevel 1 (
     )
 )
 
-if not exist out mkdir out
+if exist out rmdir /s /q out
+mkdir out
 
 echo Compiling Hospital Management System...
 "%JAVAC_CMD%" -cp "lib\h2-2.3.232.jar" -d out ^
@@ -24,7 +25,6 @@ echo Compiling Hospital Management System...
     src\com\hospital\db\*.java ^
     src\com\hospital\dao\*.java ^
     src\com\hospital\concurrent\*.java ^
-    src\com\hospital\web\*.java ^
     src\com\hospital\HospitalApp.java
 
 if errorlevel 1 (

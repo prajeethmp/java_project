@@ -1,45 +1,35 @@
-# CarePulse — Multithreaded Hospital Management System (Java 17 + H2 JDBC)
+# Multithreaded Hospital Management System (Java 17 + H2 JDBC)
 
-A clean Java project demonstrating **multithreading concepts**, **H2 JDBC connection pooling & ACID transactions**, and an **Apple-inspired web dashboard** served directly from Java's built-in HTTP server.
+A clean, terminal-based Java project demonstrating **multithreading concepts** paired with **H2 JDBC connection pooling and ACID database transactions**.
 
 ## Architecture
 
 ```
 com.hospital
-├── HospitalApp.java                  # Launches Web UI by default (--demo / --cli supported)
+├── HospitalApp.java                  # Interactive terminal menu + --demo runner
 ├── model/
 │   ├── Priority.java                 # CRITICAL(1), URGENT(2), NORMAL(3)
 │   ├── Patient.java                  # Patient record
 │   ├── Doctor.java                   # Doctor record
 │   ├── Ward.java                     # Ward bed capacity record
-│   └── AdmissionOutcome.java         # COMMITTED / WARD_FULL / ALREADY_ADMITTED
+│   └── AdmissionOutcome.java         # COMMITTED / WARD_FULL / ALREADY_ADMITTED / PATIENT_NOT_FOUND
 ├── db/
 │   └── DatabaseManager.java          # H2 JdbcConnectionPool (DataSource) + schema/seed
 ├── dao/
 │   └── HospitalDao.java              # Parameterized PreparedStatements + ACID transactions
-├── concurrent/
-│   ├── ActivityLog.java              # Thread-safe event buffer for live UI trace
-│   ├── TriageQueueManager.java       # PriorityBlockingQueue + Fixed Doctor Thread Pool
-│   └── WardMonitorTask.java          # ScheduledExecutorService background monitor
-└── web/
-    ├── JsonUtil.java                 # Zero-dependency JSON serializer/parser
-    └── HospitalWebServer.java        # Embedded HttpServer serving web/ + REST API
+└── concurrent/
+    ├── TriageQueueManager.java       # PriorityBlockingQueue + Fixed Doctor Thread Pool
+    └── WardMonitorTask.java          # ScheduledExecutorService background monitor
 ```
 
-## How to Run
+## How to Run (Terminal Only)
 
-### Launch the Apple-inspired Web Dashboard (default):
+### Run the interactive terminal menu:
 ```bat
 run.bat
 ```
-Opens `http://127.0.0.1:8080` in your browser automatically.
 
-### Run the Console Concurrency Simulation:
+### Run the automated multithreading & database simulation:
 ```bat
 run.bat --demo
-```
-
-### Run the Interactive Console Menu:
-```bat
-run.bat --cli
 ```

@@ -1,6 +1,5 @@
 package com.hospital;
 
-import com.hospital.concurrent.ActivityLog;
 import com.hospital.concurrent.TriageQueueManager;
 import com.hospital.concurrent.WardMonitorTask;
 import com.hospital.dao.HospitalDao;
@@ -10,10 +9,7 @@ import com.hospital.model.Doctor;
 import com.hospital.model.Patient;
 import com.hospital.model.Priority;
 import com.hospital.model.Ward;
-import com.hospital.web.HospitalWebServer;
 
-import java.awt.Desktop;
-import java.net.URI;
 import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -25,83 +21,37 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
-import java.util.function.Consumer;
 
 public class HospitalApp {
 
     public static void main(String[] args) {
-        boolean cliDemo = false;
-        boolean cliInteractive = false;
-        boolean openBrowser = true;
-        int port = 8080;
-
-        for (String arg : args) {
-            if ("--demo".equalsIgnoreCase(arg)) {
-                cliDemo = true;
-            } else if ("--cli".equalsIgnoreCase(arg)) {
-                cliInteractive = true;
-            } else if ("--no-browser".equalsIgnoreCase(arg)) {
-                openBrowser = false;
-            } else if (arg.startsWith("--port=")) {
-                try {
-                    port = Integer.parseInt(arg.substring("--port=".length()));
-                } catch (NumberFormatException ignored) {
-                }
-            }
-        }
+        boolean autoDemo = args.length > 0 && "--demo".equalsIgnoreCase(args[0]);
 
         try (DatabaseManager db = new DatabaseManager()) {
             db.initializeSchema();
             HospitalDao dao = new HospitalDao(db);
 
-            if (cliDemo) {
+            if (autoDemo) {
                 db.resetDemoData();
-                runConcurrencyDemo(dao, null, null, 350, true);
+                runConcurrencyDemo(dao);
                 printDatabaseOverview(dao);
                 return;
             }
 
-            if (cliInteractive) {
-                runInteractiveMenu(db, dao);
-                return;
-            }
-
-            runWebApp(db, dao, port, openBrowser);
+            runInteractiveMenu(db, dao);
         } catch (Exception ex) {
             System.err.println("Application error: " + ex.getMessage());
             ex.printStackTrace();
         }
     }
 
-    private static void runWebApp(DatabaseManager db, HospitalDao dao, int port, boolean openBrowser) throws Exception {
-        CountDownLatch stopSignal = new CountDownLatch(1);
-        try (HospitalWebServer webServer = new HospitalWebServer(db, dao, port)) {
-            Runtime.getRuntime().addShutdownHook(new Thread(stopSignal::countDown, "Shutdown-Hook"));
-            webServer.start();
-
-            String url = "http://127.0.0.1:" + webServer.getPort();
-            System.out.println("\n=== Hospital Management System Web UI ===");
-            System.out.println("Server running at: " + url);
-            System.out.println("Press Ctrl+C to stop.");
-
-            if (openBrowser && Desktop.isDesktopSupported() && Desktop.getDesktop().isSupported(Desktop.Action.BROWSE)) {
-                try {
-                    Desktop.getDesktop().browse(URI.create(url));
-                } catch (Exception ignored) {
-                }
-            }
-
-            stopSignal.await();
-        }
-    }
-
     private static void runInteractiveMenu(DatabaseManager db, HospitalDao dao) throws Exception {
         List<Doctor> doctors = dao.findAllDoctors();
-        try (TriageQueueManager liveTriage = new TriageQueueManager(dao, doctors, 350, null);
+        try (TriageQueueManager liveTriage = new TriageQueueManager(dao, doctors, 350);
              Scanner scanner = new Scanner(System.in)) {
 
             liveTriage.startDoctors();
-            System.out.println("\n=== Multithreaded Hospital Management System (H2 JDBC + Pool) ===");
+            System.out.println("\n=== Multithreaded Hospital Management System (Terminal + H2 JDBC) ===");
             System.out.println("Active Doctor Worker Threads: " + doctors.stream().map(Doctor::name).toList());
 
             while (true) {
@@ -115,6 +65,9 @@ public class HospitalApp {
                         5. Reset Demo Data
                         0. Exit""");
                 System.out.print("Choose option: ");
+                if (!scanner.hasNextLine()) {
+                    return;
+                }
                 String choice = scanner.nextLine().trim();
 
                 switch (choice) {
@@ -146,6 +99,9 @@ public class HospitalApp {
 
         System.out.print("Symptoms: ");
         String symptoms = scanner.nextLine().trim();
+        if (symptoms.isEmpty()) {
+            symptoms = "General checkup";
+        }
         System.out.print("Priority (1=CRITICAL, 2=URGENT, 3=NORMAL): ");
         Priority priority = Priority.fromInput(scanner.nextLine());
 
@@ -184,16 +140,10 @@ public class HospitalApp {
                 db.resetDemoData();
             }
         }
-        runConcurrencyDemo(dao, null, null, 350, true);
+        runConcurrencyDemo(dao);
     }
 
-    public static void runConcurrencyDemo(
-            HospitalDao dao,
-            ActivityLog activityLog,
-            Consumer<TriageQueueManager> activeTriageHook,
-            int consultationDelayMs,
-            boolean printMonitorToConsole) throws Exception {
-
+    public static void runConcurrencyDemo(HospitalDao dao) throws Exception {
         System.out.println("\n============================================================");
         System.out.println("  MULTITHREADING & JDBC CONCURRENCY SIMULATION");
         System.out.println("============================================================");
@@ -201,18 +151,10 @@ public class HospitalApp {
         List<Doctor> doctors = dao.findAllDoctors();
         List<CompletableFuture<Void>> triageFutures = Collections.synchronizedList(new ArrayList<>());
 
-        try (TriageQueueManager simTriage = new TriageQueueManager(dao, doctors, consultationDelayMs, activityLog);
-             WardMonitorTask monitor = new WardMonitorTask(dao, () -> simTriage, activityLog, printMonitorToConsole)) {
-
-            if (activeTriageHook != null) {
-                activeTriageHook.accept(simTriage);
-            }
+        try (TriageQueueManager simTriage = new TriageQueueManager(dao, doctors, 350);
+             WardMonitorTask monitor = new WardMonitorTask(dao, simTriage)) {
 
             System.out.println("\n[Phase 1] 2 Reception Producer threads registering 8 patients concurrently...");
-            if (activityLog != null) {
-                activityLog.record("Phase-1", "SYSTEM", "2 Reception Producer threads registering 8 patients...");
-            }
-
             ExecutorService producerPool = Executors.newFixedThreadPool(2);
             CountDownLatch producersDone = new CountDownLatch(2);
 
@@ -249,25 +191,12 @@ public class HospitalApp {
             producersDone.await(5, TimeUnit.SECONDS);
             producerPool.shutdown();
 
-            if (consultationDelayMs > 500) {
-                Thread.sleep(600);
-            }
-
             System.out.println("\n[Phase 2] 3 Doctor Consumer threads + Scheduled Monitor processing queue by priority...");
-            if (activityLog != null) {
-                activityLog.record("Phase-2", "SYSTEM", "3 Doctor threads draining PriorityBlockingQueue (CRITICAL first)...");
-            }
-            if (printMonitorToConsole) {
-                monitor.start(600);
-            }
+            monitor.start(600);
             simTriage.startDoctors();
-            CompletableFuture.allOf(triageFutures.toArray(new CompletableFuture[0])).get(15, TimeUnit.SECONDS);
+            CompletableFuture.allOf(triageFutures.toArray(new CompletableFuture[0])).get(10, TimeUnit.SECONDS);
 
             System.out.println("\n[Phase 3] 5 concurrent Admission threads racing for 2 ICU beds (ACID Transactions)...");
-            if (activityLog != null) {
-                activityLog.record("Phase-3", "SYSTEM", "5 Admission threads racing simultaneously for 2 ICU beds...");
-            }
-
             List<Patient> icuCandidates = dao.findAllPatients().stream()
                     .filter(p -> !"ADMITTED".equals(p.status()))
                     .sorted((a, b) -> Integer.compare(a.priority().getRank(), b.priority().getRank()))
@@ -291,18 +220,12 @@ public class HospitalApp {
                         AdmissionOutcome outcome = dao.admitPatientToWard(candidate.id(), "ICU", threadName);
                         if (outcome == AdmissionOutcome.COMMITTED) {
                             succeeded.incrementAndGet();
-                            String msg = String.format("COMMITTED ICU bed for #%d %s", candidate.id(), candidate.name());
-                            if (activityLog != null) {
-                                activityLog.record(threadName, "ADMISSION", msg);
-                            }
-                            System.out.printf("  [%-16s] %s%n", threadName, msg);
+                            System.out.printf("  [%-16s] COMMITTED ICU bed for #%d %s%n",
+                                    threadName, candidate.id(), candidate.name());
                         } else {
                             rolledBack.incrementAndGet();
-                            String msg = String.format("ROLLED BACK ICU request for #%d %s (ICU FULL)", candidate.id(), candidate.name());
-                            if (activityLog != null) {
-                                activityLog.record(threadName, "ADMISSION", msg);
-                            }
-                            System.out.printf("  [%-16s] %s%n", threadName, msg);
+                            System.out.printf("  [%-16s] ROLLED BACK ICU request for #%d %s (%s)%n",
+                                    threadName, candidate.id(), candidate.name(), outcome);
                         }
                     } catch (Exception ex) {
                         System.err.printf("  [%-16s] Error: %s%n", threadName, ex.getMessage());
@@ -316,18 +239,17 @@ public class HospitalApp {
             admissionsDone.await(5, TimeUnit.SECONDS);
             admissionPool.shutdown();
 
-            String summary = String.format("Treated=%d | ICU Admissions Committed=%d | Rolled Back=%d",
+            System.out.printf("%n[Summary] Treated=%d | ICU Admissions Committed=%d | Rolled Back=%d%n",
                     simTriage.getTreatedCount(), succeeded.get(), rolledBack.get());
-            if (activityLog != null) {
-                activityLog.record("Summary", "SYSTEM", summary);
-            }
-            System.out.printf("%n[Summary] %s%n", summary);
         }
     }
 
     private static void printDatabaseOverview(HospitalDao dao) throws SQLException {
         System.out.println("\n=== DATABASE SNAPSHOT (Persisted in H2) ===");
-        System.out.println("Doctors: " + dao.findAllDoctorNames());
+        System.out.println("Doctors:");
+        for (Doctor d : dao.findAllDoctors()) {
+            System.out.printf("  #%-2d | %-18s | %s%n", d.id(), d.name(), d.specialty());
+        }
 
         System.out.println("\nWards:");
         for (Ward w : dao.findAllWards()) {

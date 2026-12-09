@@ -17,16 +17,6 @@ import java.util.List;
 
 public class HospitalDao {
 
-    public record AdmissionView(
-            int id,
-            int patientId,
-            String patientName,
-            String wardName,
-            String admittedByThread,
-            String admittedAt
-    ) {
-    }
-
     private final DatabaseManager db;
 
     public HospitalDao(DatabaseManager db) {
@@ -65,8 +55,8 @@ public class HospitalDao {
     public AdmissionOutcome admitPatientToWard(int patientId, String wardName, String threadName) throws SQLException {
         String checkPatientSql = "SELECT status FROM patients WHERE id = ?";
         String reserveBedSql = "UPDATE wards SET available_beds = available_beds - 1 WHERE name = ? AND available_beds > 0";
-        String insertAdmissionSql = "INSERT INTO admissions (patient_id, ward_name, admitted_by_thread) VALUES (?, ?, ?)";
         String markAdmittedSql = "UPDATE patients SET status = 'ADMITTED' WHERE id = ? AND status <> 'ADMITTED'";
+        String insertAdmissionSql = "INSERT INTO admissions (patient_id, ward_name, admitted_by_thread) VALUES (?, ?, ?)";
 
         String normalizedWard = wardName == null ? "" : wardName.trim().toUpperCase();
 
@@ -144,12 +134,8 @@ public class HospitalDao {
         return doctors;
     }
 
-    public List<String> findAllDoctorNames() throws SQLException {
-        return findAllDoctors().stream().map(Doctor::name).toList();
-    }
-
     public List<Patient> findAllPatients() throws SQLException {
-        String sql = "SELECT id, name, symptoms, priority, status, assigned_doctor FROM patients ORDER BY id DESC";
+        String sql = "SELECT id, name, symptoms, priority, status, assigned_doctor FROM patients ORDER BY id";
         List<Patient> patients = new ArrayList<>();
         try (Connection conn = db.getConnection();
              PreparedStatement ps = conn.prepareStatement(sql);
@@ -185,37 +171,26 @@ public class HospitalDao {
         return wards;
     }
 
-    public List<AdmissionView> findAdmissionViews() throws SQLException {
+    public List<String> findRecentAdmissions() throws SQLException {
         String sql = """
-                SELECT a.id, a.patient_id, p.name AS patient_name, a.ward_name, a.admitted_by_thread,
-                       FORMATDATETIME(a.admitted_at, 'HH:mm:ss') AS admitted_time
+                SELECT a.id, p.name AS patient_name, a.ward_name, a.admitted_by_thread
                 FROM admissions a
                 JOIN patients p ON p.id = a.patient_id
-                ORDER BY a.id DESC
+                ORDER BY a.id
                 """;
-        List<AdmissionView> rows = new ArrayList<>();
+        List<String> rows = new ArrayList<>();
         try (Connection conn = db.getConnection();
              PreparedStatement ps = conn.prepareStatement(sql);
              ResultSet rs = ps.executeQuery()) {
             while (rs.next()) {
-                rows.add(new AdmissionView(
+                rows.add(String.format("#%d | Patient: %-18s | Ward: %-7s | By: %s",
                         rs.getInt("id"),
-                        rs.getInt("patient_id"),
                         rs.getString("patient_name"),
                         rs.getString("ward_name"),
-                        rs.getString("admitted_by_thread"),
-                        rs.getString("admitted_time")
-                ));
+                        rs.getString("admitted_by_thread")));
             }
         }
         return rows;
-    }
-
-    public List<String> findRecentAdmissions() throws SQLException {
-        return findAdmissionViews().stream()
-                .map(a -> String.format("#%d | Patient: %-18s | Ward: %-7s | By: %s",
-                        a.id(), a.patientName(), a.wardName(), a.admittedByThread()))
-                .toList();
     }
 
     public int countPatientsByStatus(String status) throws SQLException {
